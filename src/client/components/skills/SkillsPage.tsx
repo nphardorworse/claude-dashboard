@@ -180,13 +180,15 @@ export const SkillsPage = ({ projectPath = null, onClearProject }: SkillsPagePro
       setSkills((prev) =>
         prev.map((s) =>
           s.id === skillId
-            ? { ...s, enabled, enableSource: "project" as const }
+            ? { ...s, enabled }
             : s
         )
       );
 
       try {
         await toggleSkill(skillId, enabled, projectPath);
+        // The saved state can be finer than on or off, so read it back.
+        await loadSkills(false);
       } catch (err) {
         toast(err instanceof Error ? err.message : "Toggle failed", "error");
         await loadSkills(false);

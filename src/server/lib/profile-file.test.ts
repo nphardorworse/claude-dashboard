@@ -38,7 +38,7 @@ test("fields of the wrong type are replaced, bad entries dropped", () => {
   });
 });
 
-test("unknown keys such as skill-scope's skillOverrides are kept", () => {
+test("unknown keys are kept", () => {
   const profile = normalizeProfile({ enabledPlugins: {}, skillOverrides: { tinypng: "off" } });
   assert.deepEqual(profile?.skillOverrides, { tinypng: "off" });
 });

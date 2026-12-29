@@ -1,11 +1,24 @@
 import { Hono } from "hono";
-import { readdir, unlink } from "fs/promises";
+import { unlink } from "fs/promises";
 import { dirname, join } from "path";
 import { PATHS, getProjectPath, getSettingsPath } from "../lib/paths";
 import { readJsonFile, writeJsonFile, ensureDir, createBackup } from "../lib/file-io";
 import { withFileLock } from "../lib/file-lock";
 import { scanPlugins } from "../lib/plugin-scanner";
 import { scanSkills } from "../lib/skill-scanner";
+import {
+  getEnabledKeys,
+  isProfileActive,
+  loadEffectiveState,
+  readProfiles,
+} from "../lib/active-profile";
+import {
+  applySkillVisibility,
+  getSkillSettingsPath,
+  readInheritedOverrides,
+  toOverrideKey,
+  type SkillOverrides,
+} from "../lib/skill-overrides";
 import { validateHooksMap } from "../lib/validation";
 import { normalizeProfile, type ProfileFile } from "../lib/profile-file";
 import type { HooksMap, ProfileEntry } from "../../shared/types";
@@ -13,89 +26,9 @@ import type { ClaudeJson, ProjectEntry } from "../lib/types";
 
 type SettingsFile = {
   enabledPlugins?: Record<string, boolean>;
-  enabledSkills?: Record<string, boolean>;
+  skillOverrides?: SkillOverrides;
   hooks?: HooksMap;
   [key: string]: unknown;
-};
-
-const getEnabledKeys = (plugins: Record<string, boolean>): Set<string> => {
-  const keys = new Set<string>();
-  for (const [key, val] of Object.entries(plugins)) {
-    if (val) keys.add(key);
-  }
-  return keys;
-};
-
-const isToggleMapMatch = (
-  profileMap: Record<string, boolean>,
-  settingsMap: Record<string, boolean>
-): boolean => {
-  const profileEnabled = getEnabledKeys(profileMap);
-  const settingsEnabled = getEnabledKeys(settingsMap);
-  if (profileEnabled.size !== settingsEnabled.size) return false;
-  for (const key of profileEnabled) {
-    if (!settingsEnabled.has(key)) return false;
-  }
-  return true;
-};
-
-const stableStringify = (obj: unknown): string =>
-  JSON.stringify(obj, (_, v) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
-      : v
-  );
-
-const isHooksMatch = (
-  profileHooks: HooksMap,
-  settingsHooks: HooksMap
-): boolean => {
-  const profileKeys = Object.keys(profileHooks).sort();
-  const settingsKeys = Object.keys(settingsHooks).sort();
-  if (profileKeys.length !== settingsKeys.length) return false;
-  if (profileKeys.join(",") !== settingsKeys.join(",")) return false;
-  return stableStringify(profileHooks) === stableStringify(settingsHooks);
-};
-
-const isMcpMatch = (
-  profile: ProfileFile,
-  enabledServers: Set<string>,
-  disabledServers: Set<string>
-): boolean => {
-  // Only compare servers that still exist — profiles may reference
-  // servers that have since been removed from ~/.claude.json
-  for (const name of profile.enabledMcpServers) {
-    if (!enabledServers.has(name) && !disabledServers.has(name)) continue;
-    if (!enabledServers.has(name)) return false;
-  }
-  for (const name of profile.disabledMcpServers) {
-    if (!enabledServers.has(name) && !disabledServers.has(name)) continue;
-    if (!disabledServers.has(name)) return false;
-  }
-  return true;
-};
-
-const isFullSuiteMatch = (
-  profile: ProfileFile,
-  effectivePlugins: Record<string, boolean>,
-  effectiveSkills: Record<string, boolean>,
-  effectiveHooks: HooksMap,
-  enabledMcpNames: Set<string>,
-  disabledMcpNames: Set<string>
-): boolean => {
-  // If the profile doesn't track a section (empty data), skip that comparison
-  // rather than requiring the effective state to also be empty
-  const profileTracksSkills = Object.keys(profile.enabledSkills).length > 0;
-  const profileTracksHooks = Object.keys(profile.hooks).length > 0;
-  const profileTracksMcp =
-    profile.enabledMcpServers.length > 0 || profile.disabledMcpServers.length > 0;
-
-  return (
-    isToggleMapMatch(profile.enabledPlugins, effectivePlugins) &&
-    (!profileTracksSkills || isToggleMapMatch(profile.enabledSkills, effectiveSkills)) &&
-    (!profileTracksHooks || isHooksMatch(profile.hooks, effectiveHooks)) &&
-    (!profileTracksMcp || isMcpMatch(profile, enabledMcpNames, disabledMcpNames))
-  );
 };
 
 const SAFE_NAME_RE = /^[a-zA-Z0-9_-]+$/;
@@ -149,87 +82,26 @@ const profiles = new Hono();
 profiles.get("/", async (c) => {
   try {
     const projectPath = await getProjectPath(c);
-    const settingsPath = getSettingsPath(projectPath);
 
     await ensureDir(PATHS.profilesDir);
 
-    const files = await readdir(PATHS.profilesDir);
-    const jsonFiles = files.filter((f) => f.endsWith(".json"));
+    const [stored, state] = await Promise.all([readProfiles(), loadEffectiveState(projectPath)]);
 
-    // Read raw settings for active detection (must match what switch writes)
-    const globalSettings = await readJsonFile<SettingsFile>(PATHS.globalSettings);
-    let effectivePlugins = { ...(globalSettings?.enabledPlugins ?? {}) };
-    let effectiveSkills = { ...(globalSettings?.enabledSkills ?? {}) };
-    let effectiveHooks: HooksMap = { ...(globalSettings?.hooks ?? {}) };
-
-    if (projectPath) {
-      const projectSettings = await readJsonFile<SettingsFile>(settingsPath);
-      if (projectSettings?.enabledPlugins) {
-        effectivePlugins = { ...effectivePlugins, ...projectSettings.enabledPlugins };
-      }
-      if (projectSettings?.enabledSkills) {
-        effectiveSkills = { ...effectiveSkills, ...projectSettings.enabledSkills };
-      }
-      if (projectSettings?.hooks) {
-        effectiveHooks = projectSettings.hooks;
-      }
-    }
-
-    // Build effective MCP state (global, then apply project overrides)
-    const claudeJson = await readJsonFile<ClaudeJson>(PATHS.claudeJson);
-    const enabledMcpNames = new Set(Object.keys(claudeJson?.mcpServers ?? {}));
-    const disabledMcpNames = new Set(Object.keys(claudeJson?.disabledMcpServers ?? {}));
-
-    if (projectPath && claudeJson?.projects) {
-      const projEntry = claudeJson.projects[projectPath] as ProjectEntry | undefined;
-      if (projEntry?.disabledMcpServers) {
-        for (const name of projEntry.disabledMcpServers) {
-          enabledMcpNames.delete(name);
-          disabledMcpNames.add(name);
-        }
-      }
-    }
-
-    const entries: ProfileEntry[] = [];
-    let activeProfile: string | null = null;
-
-    for (const file of jsonFiles) {
-      const filePath = join(PATHS.profilesDir, file);
-      const data = normalizeProfile(await readJsonFile<unknown>(filePath));
-      if (!data) continue;
-
-      const name = file.replace(/\.json$/, "");
-      const pluginCount = getEnabledKeys(data.enabledPlugins).size;
-      const skillCount = getEnabledKeys(data.enabledSkills).size;
-      const hookEventCount = Object.keys(data.hooks).length;
-      const mcpServerCount = data.enabledMcpServers.length;
-
-      const isActive = isFullSuiteMatch(
-        data,
-        effectivePlugins,
-        effectiveSkills,
-        effectiveHooks,
-        enabledMcpNames,
-        disabledMcpNames
-      );
-
-      if (isActive) activeProfile = name;
-
-      entries.push({
-        name,
-        description: data._description,
-        pluginCount,
-        skillCount,
-        hookEventCount,
-        mcpServerCount,
-        plugins: data.enabledPlugins,
-        skills: data.enabledSkills,
-        hooks: data.hooks,
-        enabledMcpServers: data.enabledMcpServers,
-        disabledMcpServers: data.disabledMcpServers,
-        isActive,
-      });
-    }
+    const entries: ProfileEntry[] = stored.map(({ name, profile }) => ({
+      name,
+      description: profile._description,
+      pluginCount: getEnabledKeys(profile.enabledPlugins).length,
+      skillCount: getEnabledKeys(profile.enabledSkills).length,
+      hookEventCount: Object.keys(profile.hooks).length,
+      mcpServerCount: profile.enabledMcpServers.length,
+      plugins: profile.enabledPlugins,
+      skills: profile.enabledSkills,
+      hooks: profile.hooks,
+      enabledMcpServers: profile.enabledMcpServers,
+      disabledMcpServers: profile.disabledMcpServers,
+      isActive: isProfileActive(profile, state),
+    }));
+    const activeProfile = entries.find((entry) => entry.isActive)?.name ?? null;
 
     return c.json({
       profiles: entries,
@@ -297,23 +169,8 @@ profiles.post("/switch", async (c) => {
         enabledPlugins: updatedPlugins,
       };
 
-      const profileSkills = profile.enabledSkills;
-      const updatedSkills: Record<string, boolean> = {};
-      for (const key of Object.keys(settings.enabledSkills ?? {})) {
-        updatedSkills[key] = false;
-      }
-      if (globalSettings) {
-        for (const [key, val] of Object.entries(globalSettings.enabledSkills ?? {})) {
-          if (val && !(key in profileSkills)) {
-            updatedSkills[key] = false;
-          }
-        }
-      }
-      for (const [key, val] of Object.entries(profileSkills)) {
-        updatedSkills[key] = val;
-      }
-      updatedSettings.enabledSkills = updatedSkills;
-      updatedSettings.hooks = profile.hooks;
+      // A profile without hooks says nothing about them: keep what's there.
+      if (Object.keys(profile.hooks).length > 0) updatedSettings.hooks = profile.hooks;
 
       await writeJsonFile(settingsPath, updatedSettings);
     });
@@ -375,7 +232,23 @@ profiles.post("/switch", async (c) => {
       });
     }
 
-    const pluginCount = getEnabledKeys(profile.enabledPlugins).size;
+    // Step 3: Show or hide the skills the profile names. Last, because in a
+    // project they live in a file of their own.
+    const wantedSkills: Record<string, boolean> = {};
+    for (const [id, visible] of Object.entries(profile.enabledSkills)) {
+      const key = toOverrideKey(id);
+      if (key !== null) wantedSkills[key] = visible;
+    }
+    if (Object.keys(wantedSkills).length > 0) {
+      const skillSettingsPath = getSkillSettingsPath(projectPath);
+      await withFileLock(skillSettingsPath, async () => {
+        const settings = (await readJsonFile<SettingsFile>(skillSettingsPath)) ?? {};
+        const inherited = await readInheritedOverrides(projectPath);
+        await writeJsonFile(skillSettingsPath, applySkillVisibility(settings, wantedSkills, inherited));
+      });
+    }
+
+    const pluginCount = getEnabledKeys(profile.enabledPlugins).length;
     return c.json({ ok: true, pluginCount });
   } catch (err) {
     console.error("POST /profiles/switch error:", err);
@@ -442,7 +315,6 @@ profiles.post("/", async (c) => {
 profiles.post("/save-current", async (c) => {
   try {
     const projectPath = await getProjectPath(c);
-    const settingsPath = getSettingsPath(projectPath);
     const { name, description } = await c.req.json<{
       name: string;
       description: string;
@@ -465,38 +337,13 @@ profiles.post("/save-current", async (c) => {
       if (p.enabled) enabledPluginsOnly[p.id] = true;
     }
 
-    const enabledSkillsOnly: Record<string, boolean> = {};
+    // Your own skills, on and off: a plugin's skills follow the plugin.
+    const ownSkills: Record<string, boolean> = {};
     for (const s of skillList) {
-      if (s.enabled) enabledSkillsOnly[s.id] = true;
+      if (s.source !== "plugin") ownSkills[s.id] = s.enabled;
     }
 
-    // Read hooks from effective settings
-    const globalSettings = await readJsonFile<SettingsFile>(PATHS.globalSettings);
-    let effectiveHooks: HooksMap = { ...(globalSettings?.hooks ?? {}) };
-    if (projectPath) {
-      const projectSettings = await readJsonFile<SettingsFile>(settingsPath);
-      if (projectSettings?.hooks) {
-        effectiveHooks = projectSettings.hooks;
-      }
-    }
-
-    // Build effective MCP state (global, then apply project overrides)
-    const claudeJson = await readJsonFile<ClaudeJson>(PATHS.claudeJson);
-    const enabledMcpSet = new Set(Object.keys(claudeJson?.mcpServers ?? {}));
-    const disabledMcpSet = new Set(Object.keys(claudeJson?.disabledMcpServers ?? {}));
-
-    if (projectPath && claudeJson?.projects) {
-      const projEntry = claudeJson.projects[projectPath] as ProjectEntry | undefined;
-      if (projEntry?.disabledMcpServers) {
-        for (const n of projEntry.disabledMcpServers) {
-          enabledMcpSet.delete(n);
-          disabledMcpSet.add(n);
-        }
-      }
-    }
-
-    const enabledMcpServers = Array.from(enabledMcpSet);
-    const disabledMcpServers = Array.from(disabledMcpSet);
+    const state = await loadEffectiveState(projectPath);
 
     await ensureDir(PATHS.profilesDir);
     const filePath = join(PATHS.profilesDir, `${name}.json`);
@@ -510,10 +357,10 @@ profiles.post("/save-current", async (c) => {
       const data: ProfileFile = {
         _description: description,
         enabledPlugins: enabledPluginsOnly,
-        enabledSkills: enabledSkillsOnly,
-        hooks: effectiveHooks,
-        enabledMcpServers,
-        disabledMcpServers,
+        enabledSkills: ownSkills,
+        hooks: state.hooks,
+        enabledMcpServers: Array.from(state.enabledMcpServers),
+        disabledMcpServers: Array.from(state.disabledMcpServers),
       };
       await writeJsonFile(filePath, data);
 
@@ -554,7 +401,7 @@ profiles.put("/:name", async (c) => {
         return c.json({ error: `Profile "${name}" not found` }, 404);
       }
 
-      // Spread first so keys other tools add (skill-scope's skillOverrides) survive.
+      // Spread first so keys other tools add survive.
       const updated = {
         ...existing,
         _description: body.description ?? existing._description,

@@ -23,7 +23,7 @@ const CONFIG_FILES: Record<string, { global: string; project: (p: string) => str
   },
   skills: {
     global: "~/.claude/settings.json",
-    project: (p) => `${p}/.claude/settings.json`,
+    project: (p) => `${p}/.claude/settings.local.json`,
   },
 };
 

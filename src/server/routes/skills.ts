@@ -3,13 +3,20 @@ import { PATHS, getProjectPath, getSettingsPath } from "../lib/paths";
 import { readJsonFile, writeJsonFile, ensureDir } from "../lib/file-io";
 import { withFileLock } from "../lib/file-lock";
 import { scanSkills } from "../lib/skill-scanner";
+import {
+  applySkillVisibility,
+  getSkillSettingsPath,
+  readInheritedOverrides,
+  toOverrideKey,
+  type SkillOverrides,
+} from "../lib/skill-overrides";
 import { validateSettingsId } from "../lib/validation";
 import { lstat, unlink, rm } from "fs/promises";
 import { dirname, join } from "path";
 import type { SkillsResponse, SkillToggleRequest } from "../../shared/types";
 
 type SettingsJson = {
-  enabledSkills?: Record<string, boolean>;
+  skillOverrides?: SkillOverrides;
   [key: string]: unknown;
 };
 
@@ -56,9 +63,16 @@ skills.put("/toggle", async (c) => {
     }
     const idCheck = validateSettingsId(skillId, "skillId");
     if (!idCheck.valid) return c.json({ error: idCheck.error }, 400);
+    const key = toOverrideKey(idCheck.value);
+    if (key === null) {
+      return c.json(
+        { error: "This skill belongs to a plugin. Switch the plugin on or off instead." },
+        400
+      );
+    }
 
     const projectPath = await getProjectPath(c);
-    const settingsPath = getSettingsPath(projectPath);
+    const settingsPath = getSkillSettingsPath(projectPath);
 
     if (projectPath) {
       await ensureDir(dirname(settingsPath));
@@ -67,12 +81,9 @@ skills.put("/toggle", async (c) => {
     return await withFileLock(settingsPath, async () => {
       const settings =
         (await readJsonFile<SettingsJson>(settingsPath)) ?? {};
-      const enabledSkills = settings.enabledSkills ?? {};
+      const inherited = await readInheritedOverrides(projectPath);
 
-      enabledSkills[idCheck.value] = enabled;
-      settings.enabledSkills = enabledSkills;
-
-      await writeJsonFile(settingsPath, settings);
+      await writeJsonFile(settingsPath, applySkillVisibility(settings, { [key]: enabled }, inherited));
 
       return c.json({ ok: true, skillId: idCheck.value, enabled });
     });

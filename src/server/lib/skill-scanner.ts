@@ -3,10 +3,10 @@ import { join, basename, extname } from "path";
 import { PATHS } from "./paths";
 import { readJsonFile } from "./file-io";
 import { estimateTokens, getTokenLevel } from "./cost-estimator";
-import type { SkillInfo, SkillSource, EnableSource } from "../../shared/types";
+import { isVisible, readSkillLayers, resolveSkill, toOverrideKey } from "./skill-overrides";
+import type { SkillInfo, SkillSource } from "../../shared/types";
 
 type SettingsJson = {
-  enabledSkills?: Record<string, boolean>;
   enabledPlugins?: Record<string, boolean>;
 };
 
@@ -92,19 +92,11 @@ const walkDirBytes = async (dirPath: string): Promise<number> => {
   return total;
 };
 
-const resolveEnabled = (
+const isPluginEnabled = (
   id: string,
   globalMap: Record<string, boolean>,
   projectMap: Record<string, boolean> | null
-): { enabled: boolean; source: EnableSource } => {
-  if (projectMap && id in projectMap) {
-    return { enabled: projectMap[id], source: "project" };
-  }
-  if (id in globalMap) {
-    return { enabled: globalMap[id], source: "global" };
-  }
-  return { enabled: true, source: "default" };
-};
+): boolean => projectMap?.[id] ?? globalMap[id] ?? true;
 
 type DiscoveredSkill = {
   id: string;
@@ -250,14 +242,12 @@ export const scanSkills = async (
   }
 
   const globalSettings = await readJsonFile<SettingsJson>(PATHS.globalSettings);
-  const globalSkillMap = globalSettings?.enabledSkills ?? {};
   const globalPluginMap = globalSettings?.enabledPlugins ?? {};
 
-  let projectSkillMap: Record<string, boolean> | null = null;
+  const skillLayers = await readSkillLayers(projectPath);
   let projectPluginMap: Record<string, boolean> | null = null;
   if (projectSettingsPath) {
     const projectSettings = await readJsonFile<SettingsJson>(projectSettingsPath);
-    projectSkillMap = projectSettings?.enabledSkills ?? null;
     projectPluginMap = projectSettings?.enabledPlugins ?? null;
   }
 
@@ -274,21 +264,14 @@ export const scanSkills = async (
       const estimatedTokensVal = estimateTokens(contentSizeBytes);
       const tokenLevel = getTokenLevel(estimatedTokensVal);
 
-      const { enabled, source: enableSource } = resolveEnabled(
-        discovered.id,
-        globalSkillMap,
-        projectSkillMap
-      );
-
-      let parentPluginEnabled = true;
-      if (discovered.source === "plugin" && discovered.pluginId) {
-        const pluginEnabled = resolveEnabled(
-          discovered.pluginId,
-          globalPluginMap,
-          projectPluginMap
-        );
-        parentPluginEnabled = pluginEnabled.enabled;
-      }
+      const parentPluginEnabled =
+        !discovered.pluginId ||
+        isPluginEnabled(discovered.pluginId, globalPluginMap, projectPluginMap);
+      const overrideKey = toOverrideKey(discovered.id);
+      const { state, source: enableSource } =
+        overrideKey === null
+          ? { state: "on" as const, source: "default" as const }
+          : resolveSkill(overrideKey, skillLayers);
 
       results.push({
         id: discovered.id,
@@ -297,7 +280,8 @@ export const scanSkills = async (
         source: discovered.source,
         pluginId: discovered.pluginId,
         pluginName: discovered.pluginName,
-        enabled: parentPluginEnabled ? enabled : false,
+        enabled: parentPluginEnabled && isVisible(state),
+        state,
         enableSource,
         parentPluginEnabled,
         installPath: discovered.skillMdPath,

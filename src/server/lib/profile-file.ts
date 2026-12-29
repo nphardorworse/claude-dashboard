@@ -12,9 +12,8 @@ export type ProfileFile = {
 };
 
 /**
- * A profile file as stored. Other tools write to the same folder (the
- * skill-scope mod adds `skillOverrides`), so unknown keys are carried along
- * and written back untouched.
+ * A profile file as stored. Other tools may write to the same folder, so
+ * unknown keys are carried along and written back untouched.
  */
 export type StoredProfile = ProfileFile & Record<string, unknown>;
 

@@ -283,7 +283,7 @@ export const ProfilesPage = ({ projectPath = null, onClearProject }: ProfilesPag
 
       const skills: Record<string, boolean> = {};
       for (const s of skillsData.skills ?? []) {
-        if (s.enabled) skills[s.id] = true;
+        if (s.source !== "plugin") skills[s.id] = s.enabled;
       }
 
       const enabledMcpServers: string[] = [];

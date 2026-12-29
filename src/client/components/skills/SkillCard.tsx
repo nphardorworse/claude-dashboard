@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { SkillInfo, EnableSource, TokenLevel } from "../../../shared/types";
+import type { SkillInfo, SkillState, EnableSource, TokenLevel } from "../../../shared/types";
 import { Toggle } from "../shared/Toggle";
 import { Badge } from "../shared/Badge";
 import { TrashIcon } from "../shared/NavIcons";
@@ -10,6 +10,12 @@ const SOURCE_LABELS: Record<EnableSource, string> = {
   global: "global",
   project: "project override",
   default: "default",
+};
+
+/** What a switch can't show: only these two states need words. */
+const STATE_LABELS: Partial<Record<SkillState, string>> = {
+  "user-invocable-only": "only with /name",
+  "name-only": "name only, no description",
 };
 
 const TOKEN_LABELS: Record<TokenLevel, string> = {
@@ -51,9 +57,9 @@ export const SkillCard = ({ skill, onToggle, onDelete, isToggling, isDeleting }:
     onDelete(skill.id);
   }, [onDelete, skill.id]);
 
-  const toggleDisabled = isToggling || !skill.parentPluginEnabled;
-  // Plugin skills are owned by their plugin — delete by uninstalling the plugin.
-  const canDelete = skill.source !== "plugin";
+  // Claude Code switches, and removes, a plugin's skills with the plugin.
+  const isPluginSkill = skill.source === "plugin";
+  const stateLabel = STATE_LABELS[skill.state];
 
   return (
     <Card
@@ -94,6 +100,11 @@ export const SkillCard = ({ skill, onToggle, onDelete, isToggling, isDeleting }:
                 Plugin disabled
               </span>
             )}
+            {stateLabel && (
+              <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400 ring-1 ring-inset ring-amber-500/20">
+                {stateLabel}
+              </span>
+            )}
             {skill.enableSource && skill.enableSource !== "default" && (
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
@@ -109,7 +120,7 @@ export const SkillCard = ({ skill, onToggle, onDelete, isToggling, isDeleting }:
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {canDelete && (
+          {!isPluginSkill && (
             <Button
               variant="ghost"
               size="icon-xs"
@@ -122,11 +133,11 @@ export const SkillCard = ({ skill, onToggle, onDelete, isToggling, isDeleting }:
               <TrashIcon />
             </Button>
           )}
-          <div title={!skill.parentPluginEnabled ? "Enable the parent plugin first" : undefined}>
+          <div title={isPluginSkill ? "Follows its plugin: switch the plugin instead" : undefined}>
             <Toggle
               checked={skill.enabled}
               onChange={handleToggle}
-              disabled={toggleDisabled}
+              disabled={isToggling || isPluginSkill}
             />
           </div>
         </div>

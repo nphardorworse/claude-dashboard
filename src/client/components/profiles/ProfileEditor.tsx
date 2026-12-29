@@ -78,22 +78,21 @@ const PluginRow = ({ plugin, checked, onToggle }: PluginRowProps) => {
 type SkillRowProps = {
   skill: SkillInfo;
   checked: boolean;
-  parentPluginEnabled: boolean;
+  /** False while the profile leaves the skill as it is. */
+  isSet: boolean;
   onToggle: (id: string, checked: boolean) => void;
 };
 
-const SkillRow = ({ skill, checked, parentPluginEnabled, onToggle }: SkillRowProps) => {
+const SkillRow = ({ skill, checked, isSet, onToggle }: SkillRowProps) => {
   const handleChange = useCallback(
     (val: boolean) => onToggle(skill.id, val),
     [onToggle, skill.id]
   );
 
-  const effectiveChecked = parentPluginEnabled ? checked : false;
-
   return (
     <div
       className={`flex items-center justify-between gap-3 rounded-xl bg-[var(--overlay-faint)] px-4 py-3 ring-1 ring-[var(--border-hairline)] transition-snappy ${
-        effectiveChecked ? "opacity-100" : "opacity-40"
+        checked ? "opacity-100" : "opacity-40"
       }`}
     >
       <div className="min-w-0 flex-1">
@@ -101,12 +100,7 @@ const SkillRow = ({ skill, checked, parentPluginEnabled, onToggle }: SkillRowPro
           <span className="truncate text-[13px] font-medium text-zinc-100">
             {skill.name}
           </span>
-          {skill.pluginName && (
-            <Badge label={skill.pluginName} variant="info" />
-          )}
-          {!parentPluginEnabled && (
-            <span className="text-[10px] text-zinc-600">plugin disabled</span>
-          )}
+          {!isSet && <span className="text-[10px] text-zinc-500">not in profile</span>}
         </div>
         {skill.description && (
           <p className="mt-0.5 truncate text-[11px] text-zinc-500">
@@ -115,7 +109,7 @@ const SkillRow = ({ skill, checked, parentPluginEnabled, onToggle }: SkillRowPro
         )}
       </div>
       <div className="shrink-0">
-        <Toggle checked={effectiveChecked} onChange={handleChange} disabled={!parentPluginEnabled} />
+        <Toggle checked={checked} onChange={handleChange} />
       </div>
     </div>
   );
@@ -270,7 +264,10 @@ export const ProfileEditor = ({
         }
         if (skillsRes.ok) {
           const data = await skillsRes.json();
-          setAvailableSkills(data.skills ?? []);
+          // A plugin's skills follow the plugin, so only your own are listed.
+          setAvailableSkills(
+            ((data.skills ?? []) as SkillInfo[]).filter((s) => s.source !== "plugin")
+          );
         }
         if (mcpRes.ok) {
           const data = await mcpRes.json();
@@ -299,19 +296,7 @@ export const ProfileEditor = ({
 
   const handlePluginToggle = useCallback((id: string, checked: boolean) => {
     setEnabledPlugins((prev) => ({ ...prev, [id]: checked }));
-
-    // Cascade: toggle all skills belonging to this plugin
-    const childSkills = availableSkills.filter((s) => s.pluginId === id);
-    if (childSkills.length > 0) {
-      setEnabledSkills((prev) => {
-        const next = { ...prev };
-        for (const s of childSkills) {
-          next[s.id] = checked;
-        }
-        return next;
-      });
-    }
-  }, [availableSkills]);
+  }, []);
 
   const handleSkillToggle = useCallback((id: string, checked: boolean) => {
     setEnabledSkills((prev) => ({ ...prev, [id]: checked }));
@@ -349,8 +334,7 @@ export const ProfileEditor = ({
     return availableSkills.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
-        (s.description ?? "").toLowerCase().includes(q) ||
-        (s.pluginName ?? "").toLowerCase().includes(q)
+        (s.description ?? "").toLowerCase().includes(q)
     );
   }, [availableSkills, search]);
 
@@ -448,11 +432,6 @@ export const ProfileEditor = ({
       if (val) plugins[key] = true;
     }
 
-    const skills: Record<string, boolean> = {};
-    for (const [key, val] of Object.entries(enabledSkills)) {
-      if (val) skills[key] = true;
-    }
-
     const hooks: HooksMap = {};
     for (const event of includedHookEvents) {
       if (hooksMap[event]) hooks[event] = hooksMap[event];
@@ -468,7 +447,7 @@ export const ProfileEditor = ({
     setIsSaving(true);
     setError(null);
     try {
-      await onSave(trimmedName, description.trim(), plugins, skills, hooks, enabledMcpServers, disabledMcpServers);
+      await onSave(trimmedName, description.trim(), plugins, enabledSkills, hooks, enabledMcpServers, disabledMcpServers);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save");
     } finally {
@@ -631,8 +610,8 @@ export const ProfileEditor = ({
                     <SkillRow
                       key={skill.id}
                       skill={skill}
-                      checked={!!enabledSkills[skill.id]}
-                      parentPluginEnabled={!skill.pluginId || !!enabledPlugins[skill.pluginId]}
+                      checked={enabledSkills[skill.id] ?? skill.enabled}
+                      isSet={skill.id in enabledSkills}
                       onToggle={handleSkillToggle}
                     />
                   ))}
@@ -647,6 +626,11 @@ export const ProfileEditor = ({
               {/* Hooks tab */}
               {activeTab === "hooks" && (
                 <>
+                  {includedHookEvents.size === 0 && (
+                    <p className="text-[11px] text-zinc-500">
+                      Nothing included: switching to this profile leaves your hooks as they are.
+                    </p>
+                  )}
                   {hookEvents.map((event) => {
                     const entries = hooksMap[event] ?? [];
                     const matcherCount = entries.length;

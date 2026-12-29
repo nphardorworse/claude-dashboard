@@ -1,10 +1,9 @@
 import { Hono } from "hono";
-import { readdir } from "fs/promises";
-import { join } from "path";
 import { PATHS, getProjectPath, getSettingsPath, getMcpJsonPath } from "../lib/paths";
 import { readJsonFile } from "../lib/file-io";
 import { scanPlugins } from "../lib/plugin-scanner";
 import { scanSkills } from "../lib/skill-scanner";
+import { findActiveProfile } from "../lib/active-profile";
 import { getTokenLevel, getOverallTokenLevel, DEFAULT_CONTEXT_WINDOW, detectContextWindowFromSessions } from "../lib/cost-estimator";
 import { getAllSessions } from "../lib/session-scanner";
 import type {
@@ -12,109 +11,12 @@ import type {
   HealthWarning,
   TopPluginByCost,
 } from "../../shared/types";
-import type { ClaudeJson, ProjectEntry } from "../lib/types";
+import type { ClaudeJson } from "../lib/types";
 
 type SettingsJson = {
   enabledPlugins?: Record<string, boolean>;
-  enabledSkills?: Record<string, boolean>;
   hooks?: Record<string, unknown[]>;
   [key: string]: unknown;
-};
-
-type ProfileFile = {
-  _description: string;
-  enabledPlugins: Record<string, boolean>;
-  enabledSkills?: Record<string, boolean>;
-  hooks?: Record<string, unknown[]>;
-  enabledMcpServers?: string[];
-  disabledMcpServers?: string[];
-};
-
-const getEnabledKeys = (plugins: Record<string, boolean>): Set<string> => {
-  const keys = new Set<string>();
-  for (const [key, val] of Object.entries(plugins)) {
-    if (val) keys.add(key);
-  }
-  return keys;
-};
-
-const isExactMatch = (
-  profilePlugins: Record<string, boolean>,
-  settingsPlugins: Record<string, boolean>
-): boolean => {
-  const profileEnabled = getEnabledKeys(profilePlugins);
-  const settingsEnabled = getEnabledKeys(settingsPlugins);
-
-  if (profileEnabled.size !== settingsEnabled.size) return false;
-
-  for (const key of profileEnabled) {
-    if (!settingsEnabled.has(key)) return false;
-  }
-
-  return true;
-};
-
-const detectActiveProfile = async (
-  settingsPlugins: Record<string, boolean>,
-  settingsSkills: Record<string, boolean>,
-  settingsHooks: Record<string, unknown[]>,
-  enabledMcpNames: Set<string>,
-  disabledMcpNames: Set<string>
-): Promise<string | null> => {
-  try {
-    const files = await readdir(PATHS.profilesDir);
-    const jsonFiles = files.filter((f) => f.endsWith(".json"));
-
-    for (const file of jsonFiles) {
-      const filePath = join(PATHS.profilesDir, file);
-      const data = await readJsonFile<ProfileFile>(filePath);
-      if (!data || !data.enabledPlugins) continue;
-
-      if (!isExactMatch(data.enabledPlugins, settingsPlugins)) continue;
-
-      if (!isExactMatch(data.enabledSkills ?? {}, settingsSkills)) continue;
-
-      const stableStringify = (obj: unknown): string =>
-        JSON.stringify(obj, (_, v) =>
-          v && typeof v === "object" && !Array.isArray(v)
-            ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
-            : v
-        );
-      const profileHooksStr = stableStringify(data.hooks ?? {});
-      const settingsHooksStr = stableStringify(settingsHooks);
-      if (profileHooksStr !== settingsHooksStr) continue;
-
-      // MCP lenient match: skip servers that no longer exist (profiles may
-      // reference servers that have since been removed from ~/.claude.json)
-      const profileEnabled = data.enabledMcpServers ?? [];
-      const profileDisabled = data.disabledMcpServers ?? [];
-      const profileTracksMcp = profileEnabled.length > 0 || profileDisabled.length > 0;
-      let mcpMatch = true;
-      if (profileTracksMcp) {
-        for (const name of profileEnabled) {
-          if (!enabledMcpNames.has(name) && !disabledMcpNames.has(name)) continue;
-          if (!enabledMcpNames.has(name)) { mcpMatch = false; break; }
-        }
-        if (mcpMatch) {
-          for (const name of profileDisabled) {
-            if (!enabledMcpNames.has(name) && !disabledMcpNames.has(name)) continue;
-            if (!disabledMcpNames.has(name)) { mcpMatch = false; break; }
-          }
-        }
-      }
-      if (!mcpMatch) continue;
-
-      return file.replace(/\.json$/, "");
-    }
-  } catch (err) {
-    const isNotFound = err instanceof Error && "code" in err &&
-      (err as NodeJS.ErrnoException).code === "ENOENT";
-    if (!isNotFound) {
-      console.warn("[health] Unexpected error detecting active profile:", err);
-    }
-  }
-
-  return null;
 };
 
 type HookEntry = {
@@ -297,28 +199,7 @@ health.get("/", async (c) => {
     const tokenBudgetLevel = getOverallTokenLevel(estimatedTokensPerTurn, contextWindowSize);
 
     // Active profile detection
-    const enabledSkills = settings?.enabledSkills ?? {};
-    const enabledMcpNames = new Set(Object.keys(claudeJson?.mcpServers ?? {}));
-    const disabledMcpNames = new Set(Object.keys(claudeJson?.disabledMcpServers ?? {}));
-
-    // Apply project-scoped MCP overrides
-    if (projectPath && claudeJson?.projects) {
-      const projEntry = claudeJson.projects[projectPath] as ProjectEntry | undefined;
-      if (projEntry?.disabledMcpServers) {
-        for (const n of projEntry.disabledMcpServers) {
-          enabledMcpNames.delete(n);
-          disabledMcpNames.add(n);
-        }
-      }
-    }
-
-    const activeProfile = await detectActiveProfile(
-      enabledPlugins,
-      enabledSkills as Record<string, boolean>,
-      hooks as Record<string, unknown[]>,
-      enabledMcpNames,
-      disabledMcpNames
-    );
+    const activeProfile = await findActiveProfile(projectPath);
 
     // Build warnings
     const warnings: HealthWarning[] = [];

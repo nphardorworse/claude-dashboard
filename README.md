@@ -58,7 +58,7 @@ This dashboard lets you:
 ### Skills (`#/skills`)
 
 - All skills with toggle switches (plugin-bundled and standalone)
-- Toggle individual skills without disabling the parent plugin
+- Toggle your own and project skills one by one (plugin skills follow their plugin)
 - Token cost estimates per skill
 - Search and filter by status
 
@@ -82,7 +82,7 @@ This dashboard lets you:
 ### Profiles (`#/profiles`)
 
 - Profile cards for your saved presets and custom profiles
-- One-click switch: activate a profile globally or per-project
+- One-click switch: activate a profile globally or per-project. Hooks stay as they are when the profile has none
 - Active detection: compares current settings against each profile
 - Save current: snapshot the current effective state as a new profile
 - Each profile stores: enabled plugins, enabled skills, hooks, and MCP server state

@@ -69,7 +69,7 @@ const ADVANCED_CONCEPTS: ConceptItem[] = [
     icon: <SkillsIcon />,
     title: "Skill",
     description:
-      "Markdown files that define specialized prompts and tool-use patterns. Often bundled within plugin directories, but can also exist independently. Registered via frontmatter (name, description). Invoked via the Skill tool or slash commands. Can be toggled independently in settings.json under enabledSkills (a boolean map).",
+      "Markdown files that define specialized prompts and tool-use patterns. Often bundled within plugin directories, but can also exist independently. Registered via frontmatter (name, description). Invoked via the Skill tool or slash commands. Your own and project skills can be switched under skillOverrides in the settings files (on, name-only, user-invocable-only or off). A plugin's skills follow the plugin.",
   },
   {
     icon: <McpIcon />,
@@ -87,7 +87,7 @@ const ADVANCED_CONCEPTS: ConceptItem[] = [
     icon: <ProfilesIcon />,
     title: "Profile",
     description:
-      "A dashboard feature (not native to Claude Code). JSON files in ~/.claude/profiles/ containing enabledPlugins, enabledSkills (both Record<string, boolean>), hooks, enabledMcpServers, and disabledMcpServers. Switching a profile writes to the settings file at the current scope (global or project). Plugins, skills, hooks, and MCP state are all set directly from the profile.",
+      "A dashboard feature (not native to Claude Code). JSON files in ~/.claude/profiles/ containing enabledPlugins, enabledSkills (both Record<string, boolean>), hooks, enabledMcpServers, and disabledMcpServers. Switching a profile writes to the settings file at the current scope (global or project). Plugins the profile leaves out are switched off. Skills it leaves out, and hooks when it has none, stay as they are.",
   },
 ];
 

@@ -31,6 +31,9 @@ export type PluginsResponse = {
 
 export type SkillSource = "user" | "plugin" | "project";
 
+/** Claude Code's `skillOverrides` values. "user-invocable-only" hides a skill from Claude but keeps /name. */
+export type SkillState = "on" | "name-only" | "user-invocable-only" | "off";
+
 export type SkillInfo = {
   id: string;
   name: string;
@@ -38,7 +41,9 @@ export type SkillInfo = {
   source: SkillSource;
   pluginId?: string;
   pluginName?: string;
+  /** Whether Claude sees the skill. */
   enabled: boolean;
+  state: SkillState;
   enableSource: EnableSource;
   parentPluginEnabled: boolean;
   installPath: string;
