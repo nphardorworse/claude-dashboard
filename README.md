@@ -202,7 +202,7 @@ The dashboard reads and writes these Claude Code configuration files:
 | `<project>/.claude/settings.local.json` | Project local | R/W | Project permissions, MCP toggles |
 | `<project>/.mcp.json` | Project | R/W | Project-specific MCP servers |
 
-**Safety:** Every write operation creates a timestamped backup before modifying any file. Writes are atomic (write to `.tmp`, then rename). All write endpoints use in-process file locks to prevent concurrent read-modify-write races.
+**Safety:** Every write operation creates a timestamped backup before modifying any file. If a file on disk is not valid JSON, the dashboard refuses to save over it and says which file to fix. Writes are atomic (write to `.tmp`, then rename). All write endpoints use in-process file locks to prevent concurrent read-modify-write races.
 
 ## Scope System
 

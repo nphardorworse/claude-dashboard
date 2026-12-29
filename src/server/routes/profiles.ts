@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { unlink } from "fs/promises";
 import { dirname, join } from "path";
 import { PATHS, getProjectPath, getSettingsPath } from "../lib/paths";
-import { readJsonFile, writeJsonFile, ensureDir, createBackup } from "../lib/file-io";
+import { readJsonFile, writeJsonFile, assertValidJson, ensureDir, createBackup } from "../lib/file-io";
 import { withFileLock } from "../lib/file-lock";
 import { scanPlugins } from "../lib/plugin-scanner";
 import { scanSkills } from "../lib/skill-scanner";
@@ -125,6 +125,16 @@ profiles.post("/switch", async (c) => {
       return c.json({ error: "Invalid profile name" }, 400);
     }
     const profileFilePath = join(PATHS.profilesDir, `${profileName}.json`);
+
+    // A switch writes up to three files: check them all, and the profile,
+    // before touching any, so it never stops halfway.
+    await assertValidJson(
+      profileFilePath,
+      settingsPath,
+      PATHS.globalSettings,
+      PATHS.claudeJson,
+      getSkillSettingsPath(projectPath)
+    );
 
     const profile = normalizeProfile(await readJsonFile<unknown>(profileFilePath));
     if (!profile) {
